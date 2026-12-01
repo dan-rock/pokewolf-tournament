@@ -253,7 +253,7 @@ def test_seer_may_counter_claim_on_day_one_when_a_fake_seer_appears():
 def test_day_one_invented_vote_evidence_is_rejected_and_record_is_logged():
     state = _ww_state("Your role: VILLAGER", [], phase="messaging")
     agent, _ = _agent(
-        {"decision": "send", "message": "Player1 voted strangely, suspicious.", "recipient": None},
+        {"decision": "send", "message": "Player1's voting pattern is suspicious.", "recipient": None},
         {"decision": "send", "message": "Player1, why did you accuse Player5 without a reason?", "recipient": None},
     )
     assert agent.choose_message(state, WW).content.startswith("Player1, why")
@@ -304,3 +304,9 @@ def test_wolf_named_by_seer_gets_counter_claim_alert_and_seer_defends_cleared_pl
     agent2._transcript = pushes
     msg = agent2.choose_message(seer, WW)
     assert "seer" in msg.content and "Reveal" in provider2.prompt(0)["KEY_ALERTS"][0]
+
+
+def test_day_one_may_mention_announced_votes():
+    state = _ww_state("Your role: VILLAGER", [], phase="messaging")
+    agent, _ = _agent({"decision": "send", "message": "Player2 said they voted for Player3 at random; why Player3?", "recipient": None})
+    assert agent.choose_message(state, WW).content.startswith("Player2 said")

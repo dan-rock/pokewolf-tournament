@@ -113,3 +113,10 @@ Game logs are written to `logs/` (gitignored).
   (3 samples, majority) for day votes; optional WEREWOLF_MODEL for a stronger
   Werewolf-only model; strategy prompt rewritten (always eliminate, count to
   parity, wolf tells, concise wolf play, lie by omission, join existing wagons).
+- 2026-12-01: Results after the research upgrade: 5 wins in 5 Practice games vs
+  Reference Strong (3 as wolf, 2 as villager), compared with 0 wins in 6 Practice
+  games (Easy/Medium/Strong) before it. Wolf play worked as designed (killed the
+  claimed seer, counter-claimed seer with fake results on living players); villagers
+  reasoned from revealed roles and coordinated votes. Fix: the Day-1 "invented
+  votes" check now only rejects voting patterns/records/"yesterday", since reference
+  agents announce their votes in chat and citing those is legitimate.

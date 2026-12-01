@@ -38,7 +38,7 @@ _NON_EVIDENCE = re.compile(
     r"(?:haven'?t|hasn'?t|have not|has not) (?:shared|said|spoken|contributed|engaged|participated))\b",
     re.I,
 )
-_PAST_VOTE = re.compile(r"(?:Player|P)\s*\d+\W{0,3}(?:s\s+)?(?:has\s+)?voted\b|\bvoted (?:for|against|to eliminate)\b|\bvot(?:ing|e) (?:pattern|record|history|behaviou?r)s?\b", re.I)
+_PAST_VOTE = re.compile(r"\bvot(?:ing|e) (?:pattern|record|history|behaviou?r)s?\b|\b(?:yesterday|last (?:vote|day))\b", re.I)
 _LEAK = re.compile(
     r"\b(i am|i'm|im|as) (a |the )?(wolf|werewolf)\b|\bfellow wol|\bmy (wolf )?(partner|ally|allies|teammate)\b|\bwe wolves\b",
     re.I,
@@ -387,8 +387,8 @@ class WerewolfBrain:
             raise InvalidChoice("villagers and the seer gain nothing from private messages; send it to everyone (recipient null)")
         if not getattr(self, "_has_votes", True) and _PAST_VOTE.search(text):
             raise InvalidChoice(
-                "no vote has happened yet in this game, so there are no votes or voting patterns to cite. "
-                "Do not invent evidence: on Day 1, react to what players actually said in this discussion, or ask a question"
+                "no vote has happened yet in this game, so there is no voting pattern, voting record or 'yesterday' to cite. "
+                "You may mention votes players announced in this discussion, but do not invent evidence"
             )
         if recipient is None and _NON_EVIDENCE.search(text):
             raise InvalidChoice(
