@@ -120,3 +120,101 @@ Game logs are written to `logs/` (gitignored).
   reasoned from revealed roles and coordinated votes. Fix: the Day-1 "invented
   votes" check now only rejects voting patterns/records/"yesterday", since reference
   agents announce their votes in chat and citing those is legitimate.
+- 2026-12-01: 12-player self-play test completed (village won in 4 days; seer
+  revealed with a wolf hit and the village resolved 4 competing seer claims
+  correctly). Flaw found: all 3 wolves fake-claimed seer after one was named, which
+  exposed the whole wolf team. Fix: only the named wolf, or the first wolf if no
+  wolf has claimed yet, gets the counter-claim alert; other wolves are told not to
+  claim seer. Strategy prompt: "At most one wolf should ever claim seer."
+- 2026-12-01: Second 12-player self-play (village won, but a villager was
+  mislynched on Day 3). Bug: the seer-claim detector counted players talking ABOUT
+  the seer ("revealed as the seer", "Player11's seer claim", "I checked the vote
+  record") as seer claimants, producing a false "four seer claimants" alert. Fix:
+  only first-person claims count ("I'm the seer", "seer here", "my check",
+  "I checked PlayerN", sentence-initial "As the seer,"); "I'm not the seer" is
+  excluded. Test added with the exact phrases from this game.
+- 2026-12-01: Two general fixes from the same game. (1) "Who is being pushed"
+  (attention) now counts only pressure sentences (vote, suspect, wolf, eliminate,
+  favor, coordinate, push, target, lying, fake) and ignores questions, so a
+  neutral "Player0, who are you leaning toward?" no longer makes the seer reveal.
+  (2) The rule forbidding a wolf from voting a fellow wolf now lifts when at least
+  half of the other living players are pushing that wolf; wolves also get a
+  KEY_ALERT to stop defending a doomed ally. In the game the hard block forced
+  both remaining wolves onto a different player, and the village later found them
+  through exactly that vote. This makes the code match the strategy prompt, which
+  already said to vote with the majority on a doomed ally. Two tests added.
+- 2026-12-01: Fourth 12-player self-play (wolves won). Earlier fixes worked: no
+  false seer claims, the seer stayed quiet on Day 1, revealed a wolf hit on Day 2,
+  only the named wolf counter-claimed, and the other wolves voted out their doomed
+  partner. Two general weaknesses fixed: (1) the Day-1 "no vote record yet" check
+  also rejected negated phrases like "there is no voting record yet" (7 rejected
+  drafts, 3 players fell back to silence); negated mentions are now allowed.
+  (2) Suspicion scores treated every vote alike, so wolves who joined a unanimous
+  vote on their partner looked as clean as anyone, and the village read "a revealed
+  wolf voted for Player5" as evidence against Player5 and voted out a villager.
+  Now votes that joined the majority count 1 point instead of 2, and a revealed
+  wolf's off-majority vote on a player gives that player -1 ("wolves rarely vote a
+  partner"). Strategy rule 4 says the same. Two tests added.
+- 2026-12-01: Two more 12-player self-plays (wolves won both). Day-1 rejections are
+  gone and wolves bussed doomed partners as intended. Critical bug: once the real
+  seer was dead and revealed, a wolf who had fake-claimed seer became "the only
+  living seer claimant", so the briefing told villagers to trust them and the
+  check_action rule BLOCKED every villager vote against them (dozens of rejected
+  votes, a villager lynched instead, then all-abstain days). Fix: there is only one
+  seer, so once a dead player is revealed as the seer every living claimant is a
+  proven liar: no "uncontested" label, +6 suspicion, a villager KEY_ALERT, and the
+  block is lifted. Strategy prompt says the same, and the "a wolf's vote on you"
+  hint is now described as weak, never stronger than a proven lie. Test added.
+- 2026-12-01: Final 12-player self-play (village won on Day 3). The proven-liar fix
+  worked: after the real seer died, villagers voted out both fake claimants with no
+  rejected votes. Last bug: when the seer named a wolf on Day 1, ALL three wolves
+  counter-claimed seer at the same moment (each got the alert before seeing the
+  others' claims), which exposed the whole team. Fix: only the wolf who was named
+  counter-claims; its partners are told not to claim seer and to vote with the
+  majority if the village is set on it. Strategy prompt updated. Test added.
+- 2026-12-01: Full review of every rule for edge cases not yet seen in a game.
+  Fixed: (1) a lone seer claimant whose claimed result contradicts a revealed role
+  is no longer "uncontested" or vote-protected (+3 suspicion); (2) a dead wolf's old
+  seer claim no longer tells living wolves not to claim, and a named wolf is never
+  told not to claim; (3) only living players' pushes count toward a "doomed" ally
+  (dead players and narrator lines ignored); (4) the seer is only forced to name
+  found wolves that are still alive; (5) the wolf leak check no longer rejects
+  "PlayerX was revealed as a wolf"; (6) "lack of information" / "hasn't shared"
+  are no longer rejected as silence accusations; (7) if every vote answer is
+  rejected, the fallback is now a legal non-abstain vote that passes every rule,
+  ranked by suspicion score (before: the first legal action, which could be an
+  ally or a cleared player). Tests added; full suite passes except the starter's
+  known Red Alert placeholder test.
+- 2026-12-01: Changes for the real tournament (our agent is ONE seat among other
+  teams' agents) and from a second literature review:
+  * Removed the hard block on villagers voting a lone seer claimant. In self-play
+    the real seer (us) always counter-claims; against other agents a wolf can
+    claim first and the real seer may stay silent, so the block could protect a
+    wolf. The briefing still says to trust an uncontested claim unless the record
+    contradicts it.
+  * Wolf partners may be other teams' agents and never see our kill list: wolves
+    now name the night target to partners by private message, follow a partner's
+    named target at night, and the briefing keeps the private wolf chat
+    (`private_chat_with_fellow_wolves`) because it can scroll out of the 30
+    recent messages.
+  * `wolf_mode` (Nakamori et al. 2025, strategy adaptation raised wolf win rates):
+    SUPPORT (low profile) when 2+ living players push us, else ATTACK (reinforce
+    existing suspicion on a non-wolf).
+  * Persuasion: ask for the vote first, then the reason (AIWolf expert agents);
+    keep it short (Werewolf Arena: verbose/formal messages read as suspicious);
+    never repeat a point (Werewolf Arena: late-game repetition).
+  * Kept, and now backed by sources: no abstaining (Xu et al.: pure LLM agents
+    abstained 69% of the time facing two seer claims); seer reveals on a wolf hit
+    or pressure rather than immediately (Werewolf Arena: GPT-4's delayed reveals
+    had the highest unmask and belief rates); computed facts instead of LLM role
+    guesses (Nakamori et al.: LLM role estimation ~0.30 accuracy hurt villagers).
+- 2026-12-01: Results after the tournament changes, 8 test matches
+  (vs Reference Strong 2 of 4, all but one as wolf; 9-of-10 seats vs another team's
+  agent: village won by Day 2; 7-player self-play: village won; two 12-player
+  self-plays split 1-1). No bugs, no rejection loops; wolves now coordinate the night
+  kill by private message. Two general Day 1 weaknesses fixed: (1) every player asked
+  "who is your suspect?" and nobody named one, so the Day 1 vote split into a tie
+  (no elimination); the strategy now says to name a provisional target and, when
+  voting, join the candidate with the most support. (2) A random Day 1 vote for the
+  player later revealed as seer got a villager voted out; Day 1 votes now count 1
+  point instead of 2, and the prompt says to weigh them lightly. Test added.

@@ -141,7 +141,7 @@ class PokewolfAgent(base.LLMAgent):
             picks.append(value.action_id)
             summaries.setdefault(value.action_id, (value, str(answer.get("reasoning_summary") or "").strip()))
         if not picks:
-            fallback = self._action_choice(state).fallback()
+            fallback = self._ww.fallback_vote(list(state.legal_actions)) or self._action_choice(state).fallback()
             self._log("[llm] vote: FALLBACK to a default legal action (no valid model answer)")
             return base.WithReasoning(fallback, "Fallback: no valid model answer.")
         winner = max(set(picks), key=lambda a: (picks.count(a), -picks.index(a)))

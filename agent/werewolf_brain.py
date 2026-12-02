@@ -22,11 +22,17 @@ _FELLOW = re.compile(r"Your fellow wolves:\s*([^\n]*)", re.I)
 _INVEST = re.compile(r"Player\s*(\d+)\s+is\s+(wolf|villager)", re.I)
 _CLAIM_WORDS = re.compile(r"\b(seer|investigat\w*|checked|cleared|inspected|my results?|my checks?)\b", re.I)
 _EXPLICIT_CLAIM = re.compile(
-    r"\b(?:i am|i'm|im|as)\s+(?:the\s+|a\s+)?(?:real\s+|true\s+)?seer\b|\bseer\s+(?:here|claim)\b|\bi(?:'m| am)? claiming seer\b"
-    r"|\bmy (?:seer )?(?:check|result|investigation)s?\b|\bi (?:investigated|checked|inspected|looked at)\b",
+    r"\b(?:i am|i'm|im)\s+(?:the\s+|a\s+)?(?:real\s+|true\s+|actual\s+)?seer\b|\bseer here\b|\bi(?:'m| am)? claiming (?:to be )?(?:the )?seer\b"
+    r"|\bmy (?:seer )?(?:check|result|investigation)s?\b|\bi (?:investigated|checked|inspected|looked at) (?:Player|P)\s*\d"
+    r"|(?:^|[.!?]\s+)as (?:the )?seer\s*,",
     re.I,
 )
+_NOT_SEER = re.compile(r"\b(?:i am|i'm|im)\s+not\s+(?:the\s+|a\s+)?seer\b|\bnot the seer\b", re.I)
 _SEAT_REF = r"(?:Player|P|seat)\s*(\d+)"
+_ACCUSE = re.compile(
+    r"\b(?:vot\w*|suspect\w*|suspicious|wolf|wolves|eliminat\w*|lynch\w*|favou?r\w*|coordinat\w*|push\w*|target\w*|lying|liar|fake)\b",
+    re.I,
+)
 _CLAIM_PAIR = re.compile(
     _SEAT_REF + r"\b[^.;!?\n]{0,45}?\b(not (?:a |the )?(?:wolf|werewolf)|werewolf|wolf|evil|guilty|scum|villager|innocent|good|clean|town)\b",
     re.I,
@@ -34,13 +40,14 @@ _CLAIM_PAIR = re.compile(
 _WOLF_WORDS = {"werewolf", "wolf", "evil", "guilty", "scum"}
 _NON_EVIDENCE = re.compile(
     r"\b(silen\w*|quiet\w*|inactiv\w*|unresponsive|not (?:been )?(?:engag\w*|participat\w*|contribut\w*)|"
-    r"lack of (?:engagement|participation|contribution\w*|information)|"
-    r"(?:haven'?t|hasn'?t|have not|has not) (?:shared|said|spoken|contributed|engaged|participated))\b",
+    r"lack of (?:engagement|participation|contribution\w*)|"
+    r"(?:haven'?t|hasn'?t|have not|has not) (?:said|spoken|contributed|engaged|participated))\b",
     re.I,
 )
+_NEGATED = re.compile(r"\b(?:no|not|any|without|never)\b|n't\b", re.I)
 _PAST_VOTE = re.compile(r"\bvot(?:ing|e) (?:pattern|record|history|behaviou?r)s?\b|\b(?:yesterday|last (?:vote|day))\b", re.I)
 _LEAK = re.compile(
-    r"\b(i am|i'm|im|as) (a |the )?(wolf|werewolf)\b|\bfellow wol|\bmy (wolf )?(partner|ally|allies|teammate)\b|\bwe wolves\b",
+    r"\b(i am|i'm|im) (a |the )?(wolf|werewolf)\b|(?:^|[.!?]\s+)as (a |the )?(wolf|werewolf)\b|\bfellow wol|\bmy (wolf )?(partner|ally|allies|teammate)\b|\bwe wolves\b",
     re.I,
 )
 
@@ -108,7 +115,7 @@ class WerewolfBrain:
                 continue
             sender = _SEAT.match(str(msg.get("from") or ""))
             text = str(msg.get("text") or "")
-            if not sender or not _EXPLICIT_CLAIM.search(text):
+            if not sender or not _EXPLICIT_CLAIM.search(text) or _NOT_SEER.search(text):
                 continue
             who = int(sender.group(1))
             found: dict[int, str] = {}
@@ -122,15 +129,22 @@ class WerewolfBrain:
 
     @staticmethod
     def attention(transcript: list[dict], recent: int = 30) -> dict[int, set[str]]:
-        """Seat -> distinct other players who named that seat in recent public messages."""
+        """Seat -> distinct other players who pushed against that seat in recent public messages.
+
+        Only sentences that sound like pressure count (vote, suspect, wolf, eliminate...). Questions
+        and neutral mentions ("Player0, who are you leaning toward?") do not.
+        """
         out: dict[int, set[str]] = {}
         for msg in transcript[-recent:]:
             if msg.get("to") != "everyone":
                 continue
             sender = str(msg.get("from") or "")
-            for seat in {int(x) for x in re.findall(_SEAT_REF, str(msg.get("text") or ""), re.I)}:
-                if sender != f"Player{seat}":
-                    out.setdefault(seat, set()).add(sender)
+            for sentence in re.split(r"(?<=[.!?])\s+", str(msg.get("text") or "")):
+                if sentence.rstrip().endswith("?") or not _ACCUSE.search(sentence):
+                    continue
+                for seat in {int(x) for x in re.findall(_SEAT_REF, sentence, re.I)}:
+                    if sender != f"Player{seat}":
+                        out.setdefault(seat, set()).add(sender)
         return out
 
     def briefing(self, state: GameState, transcript: list[dict] | None = None) -> dict[str, Any]:
@@ -154,13 +168,18 @@ class WerewolfBrain:
         votes_by_day = []
         no_elim_streak = 0
         evidence: dict[int, dict[str, list[str]]] = {}
+        scored_votes: list[tuple[int, int, Any, bool]] = []  # (voter, target, day, joined the majority)
         for day in gs.get("vote_history") or []:
             line = []
+            cast = [seat_of(t) for t in (day.get("votes") or {}).values()]
+            cast = [t for t in cast if t is not None]
             for voter, target in (day.get("votes") or {}).items():
                 v, t = seat_of(voter), seat_of(target)
                 if v is None:
                     continue
                 tgt = "abstain" if t is None else f"Player{t}"
+                if t is not None:
+                    scored_votes.append((v, t, day.get("day"), 2 * cast.count(t) > len(cast)))
                 line.append(f"Player{v}->{tgt}")
                 ev = evidence.setdefault(v, {"voted_revealed_wolf": [], "voted_revealed_villager_side": [], "abstained": []})
                 if t is None:
@@ -208,8 +227,22 @@ class WerewolfBrain:
                 f"Player{c}": {f"Player{t}": v for t, v in sorted(r.items())} for c, r in sorted(claims.items())
             }
         living_claimants = [c for c in claims if c in alive]
-        uncontested = living_claimants[0] if len(living_claimants) == 1 and revealed.get(living_claimants[0]) != "wolf" else None
-        if uncontested is not None and uncontested != me:
+        # There is only one seer. Once the real seer is dead and revealed, every living claimant is lying.
+        dead_seers = [s for s, r in revealed.items() if r == "seer"]
+        liars = [c for c in living_claimants if c != me] if dead_seers else []
+        def side(role: str) -> str:
+            return "wolf" if role == "wolf" else "villager"
+        contradicted = [c for c in living_claimants if c != me and any(
+            t in revealed and side(revealed[t]) != v for t, v in claims[c].items())]
+        uncontested = (living_claimants[0] if len(living_claimants) == 1 and not dead_seers
+                       and living_claimants[0] not in contradicted else None)
+        if liars:
+            brief["proven_false_seer_claims"] = (
+                f"The real seer, Player{dead_seers[0]}, is dead and revealed, and there is only one seer. So "
+                + ", ".join(f"Player{c}" for c in liars)
+                + " lied about being the seer: very likely a wolf. Ignore their 'results' and vote them out."
+            )
+        elif uncontested is not None and uncontested != me:
             brief["uncontested_seer_claim"] = (
                 f"Player{uncontested} is the only living seer claimant. Unless the record contradicts them, treat their "
                 f"results as true: do not vote for players they cleared, and vote for any wolf they named."
@@ -221,8 +254,11 @@ class WerewolfBrain:
                 + ". Compare their results with revealed roles; the later counter-claimer is more often the fake."
             )
         self._claims, self._alive, self._me = claims, alive, me
+        self._seer_dead = bool(dead_seers)
+        self._unprotected = set(liars) | set(contradicted)
         self._has_votes = bool(votes_by_day)
         self._accusers = attention.get(me, set())
+        self._attention = attention
 
         # Heuristic suspicion scores: an input for the model, not a decision.
         scores: dict[int, int] = {}
@@ -235,17 +271,29 @@ class WerewolfBrain:
         for s_ in alive:
             if s_ == me:
                 continue
-            ev = evidence.get(s_, {})
-            for item in ev.get("voted_revealed_villager_side", []):
-                bump(s_, 2, f"voted out a villager-side player ({item})")
-            for item in ev.get("voted_revealed_wolf", []):
-                bump(s_, -2, f"voted for a revealed wolf ({item})")
+            for v, t, d, majority in scored_votes:
+                if t not in revealed:
+                    continue
+                # Joining a big majority says little; so does a Day 1 vote (cast with almost no information).
+                pts = 1 if majority or d == 1 else 2
+                if v == s_ and revealed[t] == "wolf":
+                    bump(s_, -pts, f"voted for revealed wolf Player{t} on day {d}" + (" (with the majority)" if majority else ""))
+                elif v == s_:
+                    bump(s_, pts, f"voted for revealed {revealed[t]} Player{t} on day {d}" + (" (with the majority)" if majority else ""))
+            for v, t, d, majority in scored_votes:
+                if t == s_ and revealed.get(v) == "wolf" and not majority:
+                    bump(s_, -1, f"revealed wolf Player{v} voted for them on day {d} (wolves rarely vote a partner)")
         if uncontested is not None and uncontested != me:
             for t, v in claims[uncontested].items():
                 if t in alive and t != me:
                     bump(t, 4 if v == "wolf" else -4, f"seer-claim result: {v} (from Player{uncontested})")
             bump(uncontested, -3, "uncontested seer claim")
-        if len(living_claimants) >= 2:
+        for c in contradicted:
+            if c not in liars:
+                bump(c, 3, "a seer result they claimed conflicts with a revealed role (check it)")
+        for c in liars:
+            bump(c, 6, f"claims seer, but the real seer Player{dead_seers[0]} is already revealed dead (proven lie)")
+        if len(living_claimants) >= 2 and not liars:
             for c in claim_order[1:]:
                 if c in living_claimants and c != me:
                     bump(c, 3, "counter-claimed seer after someone else")
@@ -256,8 +304,9 @@ class WerewolfBrain:
             for c in living_claimants:
                 if c != me:
                     bump(c, 10, "falsely claims seer (you are the seer)")
+        self._ranked = sorted((s_ for s_ in alive if s_ != me), key=lambda s_: (-scores.get(s_, 0), s_))
         if self.role != "wolf":
-            ranked_s = sorted((s_ for s_ in alive if s_ != me), key=lambda s_: (-scores.get(s_, 0), s_))
+            ranked_s = self._ranked
             brief["suspicion_scores_heuristic"] = [
                 {"player": f"Player{s_}", "score": scores.get(s_, 0), "why": reasons.get(s_, ["no evidence yet"])}
                 for s_ in ranked_s
@@ -281,15 +330,37 @@ class WerewolfBrain:
                 key.append(f"Players are pushing Player{cleared_attacked[0]}, whom YOU cleared as a villager. Reveal now and defend them.")
             if len(self._accusers) >= 2:
                 key.append("Several players are naming you. If you may be voted out, claim seer now with all your results.")
+        if liars and self.role == "villager":
+            key.append(f"Player{liars[0]} claims seer, but the real seer Player{dead_seers[0]} is already dead and revealed. "
+                       f"Player{liars[0]} is lying: vote them out.")
         if self.role == "wolf":
             named = [(c, t) for c, r in claims.items() for t, v in r.items()
                      if v == "wolf" and (t == me or t in self.allies) and c in alive]
+            ally_claimants = [a for a in self.allies if a in all_claims and a in alive]
             if named:
                 c, t = named[0]
-                who = "YOU" if t == me else f"your fellow wolf Player{t}"
+                if t == me:
+                    key.append(
+                        f"Player{c} claims seer and named YOU as a wolf. "
+                        f"Counter-claim seer NOW: say Player{c} is lying and give a fake result on a living non-wolf."
+                    )
+                elif me not in all_claims:
+                    key.append(
+                        f"Player{c} claims seer and named your fellow wolf Player{t}. Do NOT claim seer yourself: "
+                        f"Player{t} answers for themselves, and a second fake seer exposes you too. Do not defend "
+                        f"Player{t} hard; if the village is set on them, vote with the majority."
+                    )
+            for a in sorted(self.allies):
+                if a in alive and self._ally_doomed(a):
+                    key.append(
+                        f"Your fellow wolf Player{a} is the village's consensus target and will likely be voted out. "
+                        "Do not defend them. Voting with the majority (even for them) costs nothing and makes you look innocent."
+                    )
+                    break
+            if ally_claimants and me not in all_claims and not named:
                 key.append(
-                    f"Player{c} claims seer and named {who} as a wolf. "
-                    f"Counter-claim seer NOW: say Player{c} is lying and give a fake result on a living non-wolf."
+                    f"Your fellow wolf Player{ally_claimants[0]} has already claimed seer. Do NOT claim seer yourself: "
+                    "more than one seer claim exposes the whole wolf team. Back them up quietly or stay out of it."
                 )
         if key:
             brief["KEY_ALERTS"] = key
@@ -305,7 +376,21 @@ class WerewolfBrain:
             brief["kill_priority_for_wolves"] = [f"Player{s}" for s in ranked[:4]]
         if self.role == "wolf":
             brief["your_fellow_wolves"] = [f"Player{a}" for a in sorted(self.allies)]
+            # Strategy adaptation (Nakamori et al. 2025): low profile when suspected, otherwise
+            # reinforce suspicion that already exists on a villager.
+            if len(self._accusers & {f"Player{x}" for x in alive}) >= 2:
+                brief["wolf_mode"] = ("SUPPORT: you are under suspicion. Keep a low profile: answer accusations briefly with "
+                                      "facts, agree with reasonable points, and do not open new accusations today.")
+            else:
+                brief["wolf_mode"] = ("ATTACK: you are not under pressure. Quietly reinforce suspicion that already exists on a "
+                                      "non-wolf (do not invent a brand-new target), and keep votes off your fellow wolves.")
             brief["living_fellow_wolves"] = [f"Player{a}" for a in sorted(self.allies) if a in alive]
+            # Private wolf chat can scroll out of recent_messages before the night kill; keep the last few here.
+            team = {f"Player{x}" for x in self.allies} | {f"Player{me}"}
+            wolf_chat = [m for m in transcript if isinstance(m.get("to"), list) and m.get("from") in team
+                         and any(r in team for r in m["to"])]
+            if wolf_chat:
+                brief["private_chat_with_fellow_wolves"] = [f"{m['from']}: {m['text']}" for m in wolf_chat[-6:]]
         if self.role == "seer":
             self._announced = (self.seer_claims(transcript or []).get(me) or {})
             unannounced = {s: v for s, v in self.seer_results.items() if self._announced.get(s) != v}
@@ -353,13 +438,42 @@ class WerewolfBrain:
 
     # -- checking the model's answer ------------------------------------------------------
 
+    def _ally_doomed(self, seat: int) -> bool:
+        """True when at least half of the other living players are pushing this fellow wolf."""
+        alive = getattr(self, "_alive", [])
+        living = {f"Player{s}" for s in alive}
+        pushers = getattr(self, "_attention", {}).get(seat, set()) & living
+        others = max(len(alive) - 1, 1)
+        return 2 * len(pushers) >= others
+
+    def fallback_vote(self, legal: list[LegalAction]) -> LegalAction | None:
+        """Day vote to play if the model never gave a valid answer: never abstain, never an ally,
+        never a player the seer cleared; prefer the seer's found wolf, then the top suspicion score."""
+        for a in legal:
+            try:
+                self.check_action(a, legal, "day_vote")
+            except InvalidChoice:
+                continue
+            if self.role == "seer" and self.seer_results.get(_seat_of_action(a)) == "wolf":
+                return a
+        ok = []
+        for a in legal:
+            try:
+                self.check_action(a, legal, "day_vote")
+                ok.append(a)
+            except InvalidChoice:
+                pass
+        rank = getattr(self, "_ranked", [])
+        ok.sort(key=lambda a: rank.index(_seat_of_action(a)) if _seat_of_action(a) in rank else len(rank))
+        return ok[0] if ok else None
+
     def check_action(self, action: LegalAction, legal: list[LegalAction], sub_phase: str | None) -> None:
         seat = _seat_of_action(action)
         abstain = "abstain" in (action.label or "").lower()
         if sub_phase == "day_vote":
             if abstain and self.role in ("villager", "seer") and len(legal) > 1:
                 raise InvalidChoice("our strategy forbids abstaining as villager or seer; vote for your top suspect")
-            if self.role == "wolf" and seat in self.allies:
+            if self.role == "wolf" and seat in self.allies and not self._ally_doomed(seat):
                 non_ally = [a for a in legal if _seat_of_action(a) not in self.allies and "abstain" not in (a.label or "").lower()]
                 if non_ally:
                     raise InvalidChoice(f"Player{seat} is your fellow wolf; vote for a non-wolf instead")
@@ -373,10 +487,6 @@ class WerewolfBrain:
                 on_ballot = [s for s in found if any(_seat_of_action(a) == s for a in legal)]
                 if on_ballot and seat not in on_ballot:
                     raise InvalidChoice(f"you KNOW Player{on_ballot[0]} is a wolf; vote for them")
-            claims = getattr(self, "_claims", {})
-            living = [c for c in claims if c in getattr(self, "_alive", [])]
-            if self.role == "villager" and len(living) == 1 and seat == living[0]:
-                raise InvalidChoice(f"Player{seat} is the only seer claimant; voting them out helps the wolves. Vote for a suspect instead")
         if sub_phase == "night_seer" and seat in self.seer_results:
             unchecked = [a for a in legal if _seat_of_action(a) not in self.seer_results]
             if unchecked:
@@ -385,7 +495,9 @@ class WerewolfBrain:
     def check_message(self, text: str, recipient: int | None) -> None:
         if self.role in ("villager", "seer") and recipient is not None:
             raise InvalidChoice("villagers and the seer gain nothing from private messages; send it to everyone (recipient null)")
-        if not getattr(self, "_has_votes", True) and _PAST_VOTE.search(text):
+        if not getattr(self, "_has_votes", True) and any(
+            not _NEGATED.search(text[max(0, m.start() - 25):m.start()]) for m in _PAST_VOTE.finditer(text)
+        ):
             raise InvalidChoice(
                 "no vote has happened yet in this game, so there is no voting pattern, voting record or 'yesterday' to cite. "
                 "You may mention votes players announced in this discussion, but do not invent evidence"
@@ -396,7 +508,8 @@ class WerewolfBrain:
                 "Rewrite using a seer result, a vote from the record, or a contradiction"
             )
         if self.role == "seer" and recipient is None:
-            unannounced_wolves = [s for s, v in self.seer_results.items() if v == "wolf" and self._announced.get(s) != "wolf"]
+            unannounced_wolves = [s for s, v in self.seer_results.items() if v == "wolf" and self._announced.get(s) != "wolf"
+                                  and s in getattr(self, "_alive", [s])]
             if unannounced_wolves and not re.search(rf"\bPlayer\s*{unannounced_wolves[0]}\b", text):
                 raise InvalidChoice(
                     f"you found that Player{unannounced_wolves[0]} is a wolf and have not announced it: claim seer and name them in this message"

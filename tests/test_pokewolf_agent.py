@@ -191,10 +191,12 @@ def test_seer_claims_are_parsed_and_protect_the_claimant():
     ]
     assert WerewolfBrain.seer_claims(transcript) == {2: {4: "villager"}}
     state = _ww_state("Your role: VILLAGER", _vote_options())
-    agent, provider = _agent({"action_id": "2", "reasoning_summary": "x"}, {"action_id": "7", "reasoning_summary": "y"})
+    agent, provider = _agent({"action_id": "7", "reasoning_summary": "y"})
     agent._transcript = transcript
     assert agent.choose_action(state, WW).action.action_id == "7"
-    assert "uncontested_seer_claim" in provider.prompt(0)["briefing"]
+    brief = provider.prompt(0)["briefing"]
+    assert "uncontested_seer_claim" in brief
+    assert any("uncontested seer claim" in r for p in brief["suspicion_scores_heuristic"] for r in p["why"])
 
 
 def test_wolves_get_a_shared_kill_priority_led_by_the_claimed_seer():
@@ -310,3 +312,167 @@ def test_day_one_may_mention_announced_votes():
     state = _ww_state("Your role: VILLAGER", [], phase="messaging")
     agent, _ = _agent({"decision": "send", "message": "Player2 said they voted for Player3 at random; why Player3?", "recipient": None})
     assert agent.choose_message(state, WW).content.startswith("Player2 said")
+
+
+def test_only_one_wolf_counter_claims_seer():
+    t = [
+        {"from": "Player1", "to": "everyone", "text": "I am the seer and Player5 is a wolf."},
+        {"from": "Player5", "to": "everyone", "text": "I am the seer; Player1 is lying. I checked Player7: villager."},
+    ]
+    second_wolf = _ww_state("Your role: WOLF\nYour fellow wolves: Player5, Player9", [], phase="messaging")
+    agent, provider = _agent({"decision": "end", "message": "", "recipient": None})
+    agent._transcript = t
+    agent.choose_message(second_wolf, WW)
+    alerts = provider.prompt(0)["KEY_ALERTS"]
+    assert not any("Counter-claim seer NOW" in a for a in alerts)
+    assert any("Do NOT claim seer yourself" in a for a in alerts)
+
+
+def test_talking_about_the_seer_is_not_a_seer_claim():
+    from agent.werewolf_brain import WerewolfBrain
+    t = [
+        {"from": "Player0", "to": "everyone", "text": "Correction: I'm not the seer; Player1 was confirmed as seer and cleared me."},
+        {"from": "Player10", "to": "everyone", "text": "I'm a villager, not the seer; Player1 was the seer."},
+        {"from": "Player11", "to": "everyone", "text": "Player1 was revealed as the seer, so Player6 is my suspect."},
+        {"from": "Player9", "to": "everyone", "text": "Player11's seer claim conflicts with Player1's confirmed seer reveal."},
+        {"from": "Player8", "to": "everyone", "text": "I checked the vote record: Player6 voted Player1."},
+        {"from": "Player4", "to": "everyone", "text": "I'm the seer, Player5 is a wolf."},
+        {"from": "Player3", "to": "everyone", "text": "As the seer, I can tell you Player2 is a villager."},
+    ]
+    assert WerewolfBrain.seer_claims(t) == {4: {5: "wolf"}, 3: {2: "villager"}}
+
+
+def test_wolf_may_vote_out_a_doomed_fellow_wolf():
+    obs = "Your role: WOLF\nYour fellow wolves: Player5"
+    pushers = [i for i in range(N) if i not in (3, 5)][: (N - 1 + 1) // 2]
+    agent, provider = _agent({"action_id": "5", "reasoning_summary": "join the majority"})
+    agent._transcript = [{"from": f"Player{i}", "to": "everyone", "text": "I'm voting Player5, my top suspect."} for i in pushers]
+    decision = agent.choose_action(_ww_state(obs, _vote_options()), WW)
+    assert decision.action.action_id == "5"
+    assert any("consensus target" in a for a in provider.prompt(0)["KEY_ALERTS"])
+
+
+def test_questions_and_neutral_mentions_are_not_pressure():
+    from agent.werewolf_brain import WerewolfBrain
+    t = [
+        {"from": "Player6", "to": "everyone", "text": "Player0, who are you leaning toward?"},
+        {"from": "Player8", "to": "everyone", "text": "Player0 should share a read. Please name a candidate."},
+        {"from": "Player2", "to": "everyone", "text": "Player4 is my top suspect; I'm voting Player4."},
+    ]
+    assert WerewolfBrain.attention(t) == {4: {"Player2"}}
+
+
+def test_day_one_negated_vote_record_is_allowed():
+    state = _ww_state("Your role: VILLAGER", [], phase="messaging")
+    agent, _ = _agent({"decision": "send", "message": "There is no voting record yet, so name a suspect and a reason.", "recipient": None})
+    assert agent.choose_message(state, WW).content.startswith("There is no voting record")
+
+
+def test_wolf_vote_target_gets_town_credit_and_majority_votes_count_less():
+    obs = "Your role: VILLAGER"
+    dead = [{"seat": 4, "day": 2, "role": "wolf", "cause": "vote"}]
+    everyone_on_4 = {f"Bot{i} (Official)": "Bot4 (Official)" for i in range(N) if i != 4}
+    votes = [
+        {"day": 1, "votes": {"Bot4 (Official)": "Bot5 (Official)", "Bot1 (Official)": "Bot2 (Official)", "Bot2 (Official)": "Bot1 (Official)"}, "eliminated": None},
+        {"day": 2, "votes": {**everyone_on_4, "Bot4 (Official)": "Bot11 (Official)"}, "eliminated": "Bot4 (Official)"},
+    ]
+    agent, provider = _agent({"decision": "end", "message": "", "recipient": None})
+    agent.choose_message(_ww_state(obs, [], phase="messaging", dead=dead, votes=votes), WW)
+    scores = provider.prompt(0)["briefing"]["suspicion_scores_heuristic"]
+    text = json.dumps(scores)
+    assert "Player5" in text and "rarely vote a partner" in text
+    assert "with the majority" in text
+
+
+def test_living_seer_claimant_after_real_seer_died_is_a_proven_liar():
+    t = [
+        {"from": "Player9", "to": "everyone", "text": "I am the seer: Player11 is a wolf."},
+        {"from": "Player2", "to": "everyone", "text": "I'm the seer. Player9 is lying; I checked Player4: villager."},
+    ]
+    dead = [{"seat": 9, "day": 3, "role": "seer", "cause": "night_kill"}]
+    obs = "Your role: VILLAGER"
+    agent, provider = _agent({"action_id": "2", "reasoning_summary": "proven liar"})
+    agent._transcript = t
+    decision = agent.choose_action(_ww_state(obs, _vote_options(exclude=(3, 9)), dead=dead), WW)
+    assert decision.action.action_id == "2"
+    prompt = provider.prompt(0)
+    assert "proven_false_seer_claims" in prompt["briefing"]
+    assert "uncontested_seer_claim" not in prompt["briefing"]
+    assert any("Player2 is lying" in a for a in prompt["KEY_ALERTS"])
+
+
+def test_wolves_do_not_counter_claim_for_a_named_ally():
+    t = [{"from": "Player0", "to": "everyone", "text": "I am the seer. I checked Player5 and they are a wolf."}]
+    wolf = _ww_state("Your role: WOLF\nYour fellow wolves: Player5, Player9", [], phase="messaging")
+    agent, provider = _agent({"decision": "end", "message": "", "recipient": None})
+    agent._transcript = t
+    agent.choose_message(wolf, WW)
+    alerts = provider.prompt(0)["KEY_ALERTS"]
+    assert not any("Counter-claim seer NOW" in a for a in alerts)
+    assert any("Do NOT claim seer yourself" in a for a in alerts)
+
+
+def test_edge_cases_from_full_review():
+    from agent.werewolf_brain import _LEAK, _NON_EVIDENCE, WerewolfBrain
+    # wolves may say a dead player was revealed as a wolf; "lack of information" is not an accusation
+    assert not _LEAK.search("Player2 was revealed as a wolf yesterday.")
+    assert _LEAK.search("I'm a wolf.") and _LEAK.search("As a wolf, I agree.")
+    assert not _NON_EVIDENCE.search("Given the lack of information, let's hear cases.")
+    # a lone claimant whose result contradicts a revealed role is not protected
+    t = [{"from": "Player2", "to": "everyone", "text": "I'm the seer. I checked Player4: villager."}]
+    dead = [{"seat": 4, "day": 2, "role": "wolf", "cause": "vote"}]
+    agent, provider = _agent({"action_id": "2", "reasoning_summary": "lied about Player4"})
+    agent._transcript = t
+    decision = agent.choose_action(_ww_state("Your role: VILLAGER", _vote_options(exclude=(3, 4)), dead=dead), WW)
+    assert decision.action.action_id == "2"
+    assert "uncontested_seer_claim" not in provider.prompt(0)["briefing"]
+    # pushes from dead players or the narrator do not make an ally "doomed"
+    brain = WerewolfBrain()
+    brain._alive = [1, 2, 3, 4, 5]
+    brain._attention = {5: {"Player0", "system", "Player1"}}
+    assert not brain._ally_doomed(5)
+    brain._attention = {5: {"Player1", "Player2"}}
+    assert brain._ally_doomed(5)
+
+
+def test_fallback_vote_never_abstains_or_hits_an_ally():
+    from agent.werewolf_brain import WerewolfBrain
+    from altruagent import LegalAction
+    brain = WerewolfBrain()
+    brain.role, brain.allies, brain._alive, brain._ranked = "wolf", {0}, [0, 1, 2, 3], [0, 2, 1]
+    legal = [LegalAction(action_id=a, label=l, input={}) for a, l in
+             [("0", "Vote to eliminate Player0"), ("1", "Vote to eliminate Player1"),
+              ("2", "Vote to eliminate Player2"), ("4", "Abstain")]]
+    assert brain.fallback_vote(legal).action_id == "2"
+
+
+def test_wolf_briefing_keeps_private_chat_with_partners():
+    t = [{"from": "Player5", "to": ["Player3"], "text": "Tonight let's kill Player8."}]
+    t += [{"from": f"Player{i % 12}", "to": "everyone", "text": "chatter"} for i in range(40)]
+    wolf = _ww_state("Your role: WOLF\nYour fellow wolves: Player5", [("8", "Kill Player8")], sub_phase="night_wolf")
+    agent, provider = _agent({"action_id": "8", "reasoning_summary": "partner's pick"})
+    agent._transcript = t
+    agent.choose_action(wolf, WW)
+    assert provider.prompt(0)["briefing"]["private_chat_with_fellow_wolves"] == ["Player5: Tonight let's kill Player8."]
+
+
+def test_wolf_mode_switches_to_support_under_suspicion():
+    obs = "Your role: WOLF\nYour fellow wolves: Player5"
+    pushes = [{"from": f"Player{i}", "to": "everyone", "text": "I'm voting Player3, my top suspect."} for i in (1, 2)]
+    agent, provider = _agent({"decision": "end", "message": "", "recipient": None})
+    agent._transcript = pushes
+    agent.choose_message(_ww_state(obs, [], phase="messaging"), WW)
+    assert provider.prompt(0)["briefing"]["wolf_mode"].startswith("SUPPORT")
+    agent2, provider2 = _agent({"decision": "end", "message": "", "recipient": None})
+    agent2.choose_message(_ww_state(obs, [], phase="messaging"), WW)
+    assert provider2.prompt(0)["briefing"]["wolf_mode"].startswith("ATTACK")
+
+
+def test_day_one_minority_votes_count_lightly():
+    dead = [{"seat": 4, "day": 2, "role": "seer", "cause": "night_kill"}]
+    votes = [{"day": 1, "votes": {"Bot1 (Official)": "Bot4 (Official)", "Bot2 (Official)": "Bot5 (Official)",
+                                   "Bot5 (Official)": "Bot2 (Official)"}, "eliminated": None}]
+    agent, provider = _agent({"decision": "end", "message": "", "recipient": None})
+    agent.choose_message(_ww_state("Your role: VILLAGER", [], phase="messaging", dead=dead, votes=votes), WW)
+    p1 = [p for p in provider.prompt(0)["briefing"]["suspicion_scores_heuristic"] if p["player"] == "Player1"][0]
+    assert p1["score"] == 1
